@@ -1,0 +1,16 @@
+{
+  "name": "prompt-library",
+  "version": "0.1.0",
+  "description": "Pluggable prompt library for coding agents",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "prompt-library": "./bin/prompt-library.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
