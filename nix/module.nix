@@ -7,17 +7,17 @@ let
   # Matches an agenix secret named prompt-library.json under the default secrets dir.
   defaultDecrypted = "${runtimeBase}/agenix/prompt-library.json";
   decrypted = if cfg.storage.decryptedPath != null then cfg.storage.decryptedPath else defaultDecrypted;
-  source = if cfg.storage.type == "age" then decrypted else cfg.storage.path;
-  trigger =
-    if cfg.storage.type == "age" && cfg.storage.file != null
-    then toString cfg.storage.file
-    else cfg.storage.path;
   ageStorage = cfg.storage.type == "age";
+  liveAge = ageStorage && cfg.storage.ageMode == "live";
+  snapshotAge = ageStorage && !liveAge;
+  ciphertext = "${if cfg.storage.directory == null then "" else cfg.storage.directory}/prompts.json.age";
+  source = if liveAge then ciphertext else if ageStorage then decrypted else cfg.storage.path;
   cli =
     if cfg.storage.agenixPackage == null
     then cfg.package
     else pkgs.writeShellApplication {
       name = "prompt-library";
+      meta.mainProgram = "prompt-library";
       text = ''
         export PROMPT_LIBRARY_AGENIX=${lib.escapeShellArg (lib.getExe cfg.storage.agenixPackage)}
         exec ${lib.escapeShellArg (lib.getExe cfg.package)} "$@"
@@ -28,14 +28,21 @@ let
     text = ''
       umask 077
       : "''${RUNTIME_DIRECTORY:?RUNTIME_DIRECTORY is required}"
-      if [[ ! -f ${lib.escapeShellArg source} ]]; then
+      if [[ ! -e ${lib.escapeShellArg source} ]]; then
         exit 0
       fi
-      exec ${lib.escapeShellArg (lib.getExe cfg.package)} render \
+      exec ${lib.escapeShellArg (lib.getExe cli)} render \
         --config ${lib.escapeShellArg configFile} \
-        --from ${lib.escapeShellArg source} \
+        ${if liveAge then "--storage age --dir ${lib.escapeShellArg cfg.storage.directory} --identity ${lib.escapeShellArg cfg.storage.identity}" else "--from ${lib.escapeShellArg source}"} \
         --runtime "$RUNTIME_DIRECTORY" \
         --no-link
+    '';
+  });
+  watch = lib.getExe (pkgs.writeShellApplication {
+    name = "watch-prompt-library";
+    meta.mainProgram = "watch-prompt-library";
+    text = ''
+      exec ${lib.getExe pkgs.nodejs} ${./watch-file.mjs} ${lib.escapeShellArg ciphertext} ${lib.escapeShellArg render}
     '';
   });
   configJson =
@@ -97,6 +104,15 @@ in
         default = "${config.xdg.dataHome}/prompt-library/prompts.json";
         description = "Plaintext library used when type is file.";
       };
+      ageMode = lib.mkOption {
+        type = lib.types.enum [ "snapshot" "live" ];
+        default = "snapshot";
+        description = ''
+          In snapshot mode, render from the agenix Home Manager secret.
+          In live mode, decrypt the working ciphertext with the configured identity
+          and render at user service startup and after ciphertext changes.
+        '';
+      };
       file = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
         default = null;
@@ -121,7 +137,7 @@ in
       agenixPackage = lib.mkOption {
         type = lib.types.nullOr lib.types.package;
         default = null;
-        description = "agenix package used by CLI writes. Activation decrypt still uses the agenix module.";
+        description = "agenix package used by the CLI and required for live rendering. Snapshot activation still uses the agenix module.";
       };
     };
     adapters.pi.enable = lib.mkEnableOption "the Pi adapter symlink";
@@ -142,8 +158,20 @@ in
     {
       assertions = [
         {
-          assertion = !ageStorage || cfg.storage.file != null;
-          message = "programs.prompt-library.storage.file is required when storage.type is age.";
+          assertion = !snapshotAge || cfg.storage.file != null;
+          message = "programs.prompt-library.storage.file is required in age snapshot mode.";
+        }
+        {
+          assertion = !liveAge || cfg.storage.agenixPackage != null;
+          message = "programs.prompt-library.storage.agenixPackage is required in age live mode.";
+        }
+        {
+          assertion = !liveAge || (cfg.storage.file == null && cfg.storage.decryptedPath == null);
+          message = "programs.prompt-library.storage.file and storage.decryptedPath are only for age snapshot mode.";
+        }
+        {
+          assertion = !liveAge || (cfg.storage.directory != null && lib.hasPrefix "/" cfg.storage.directory);
+          message = "programs.prompt-library.storage.directory must be absolute in age live mode.";
         }
         {
           assertion = !ageStorage || cfg.storage.directory != null;
@@ -158,8 +186,8 @@ in
           message = "programs.prompt-library.userRuntimeDir is required when an adapter symlink is enabled.";
         }
         {
-          assertion = !ageStorage || options ? age.secrets;
-          message = "Import the agenix home-manager module and set age.secrets.prompt-library before using age storage.";
+          assertion = !snapshotAge || options ? age.secrets;
+          message = "Import the agenix home-manager module and set age.secrets.prompt-library for age snapshot mode.";
         }
       ];
 
@@ -176,20 +204,24 @@ in
       systemd.user.services.prompt-library = {
         Unit = {
           Description = "Render prompt library for coding harnesses";
-          After = lib.optionals ageStorage [ "agenix.service" ];
-          Requires = lib.optionals ageStorage [ "agenix.service" ];
+          After = lib.optionals snapshotAge [ "agenix.service" ];
+          Requires = lib.optionals snapshotAge [ "agenix.service" ];
         };
         Service = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = render;
+          Type = if liveAge then "simple" else "oneshot";
+          RemainAfterExit = !liveAge;
+          ExecStart = if liveAge then watch else render;
           RuntimeDirectory = "prompt-library";
           RuntimeDirectoryMode = "0700";
           RuntimeDirectoryPreserve = "yes";
           UMask = "0077";
-          # Age ciphertext store paths change when the file changes, so Home
-          # Manager restarts this unit. Plaintext libraries need a manual restart.
-          Environment = [ "PROMPT_LIBRARY_SOURCE=${trigger}" ];
+          # A changed snapshot store path makes Home Manager restart the unit.
+          # Live mode watches the working ciphertext; plaintext needs a manual restart.
+          Environment = lib.optionals (snapshotAge && cfg.storage.file != null) [
+            "PROMPT_LIBRARY_SOURCE=${toString cfg.storage.file}"
+          ];
+        } // lib.optionalAttrs liveAge {
+          Restart = "on-failure";
         };
         Install.WantedBy = [ "default.target" ];
       };

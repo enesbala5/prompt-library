@@ -19,25 +19,36 @@
 
       homeManagerModules.default = import ./nix/module.nix self;
 
-      checks = each (system: pkgs: {
-        package = self.packages.${system}.default;
-        home-config = (home-manager.lib.homeManagerConfiguration {
-          inherit pkgs;
-          modules = [
-            self.homeManagerModules.default
-            {
-              home.username = "tester";
-              home.homeDirectory = "/home/tester";
-              home.stateVersion = "25.11";
-              programs."prompt-library" = {
-                enable = true;
-                userRuntimeDir = "/run/user/1000";
-                adapters.pi.enable = true;
-                adapters.opencode.enable = true;
-              };
-            }
-          ];
-        }).activationPackage;
-      });
+      checks = each (system: pkgs:
+        let
+          homeConfig = storage: (home-manager.lib.homeManagerConfiguration {
+            inherit pkgs;
+            modules = [
+              self.homeManagerModules.default
+              {
+                home.username = "tester";
+                home.homeDirectory = "/home/tester";
+                home.stateVersion = "25.11";
+                programs."prompt-library" = {
+                  enable = true;
+                  userRuntimeDir = "/run/user/1000";
+                  inherit storage;
+                  adapters.pi.enable = true;
+                  adapters.opencode.enable = true;
+                };
+              }
+            ];
+          }).activationPackage;
+        in
+        {
+          package = self.packages.${system}.default;
+          home-config = homeConfig { };
+          home-config-live-age = homeConfig {
+            type = "age";
+            ageMode = "live";
+            directory = "/home/tester/prompt-library";
+            agenixPackage = pkgs.ragenix;
+          };
+        });
     };
 }

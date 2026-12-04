@@ -50,7 +50,7 @@ To symlink those trees into the harnesses, add `$XDG_CONFIG_HOME/prompt-library/
 }
 ```
 
-`render` creates a destination only when it is missing or already points at this runtime. Move an existing directory out of the way first. `--no-link` publishes without touching destinations.
+`render` creates a destination only when it is missing or already points at this runtime. Move an existing directory out of the way first. `render --no-link` still generates the Markdown and switches `current`, but does not create or modify the configured adapter links. Existing links to `current` see the new generation.
 
 Agents should pass `--json` to `get`, `list`, and `search`, and `--yes` to `remove`. `set` reads `--body`, `--file`, or stdin. A file or stdin stream may start with:
 
@@ -88,7 +88,7 @@ node bin/prompt-library.mjs --storage age \
 
 The same `get` / `list` / `search` / `remove --yes` / `render` commands work. Plaintext is decrypted only long enough to edit or render, in a private temp directory, and errors do not print library contents.
 
-`render --from decrypted.json` publishes an already-decrypted library. That is what the Nix module runs after agenix has decrypted the secret.
+`render --from decrypted.json` publishes an already-decrypted library. That is what the Nix module runs in snapshot mode, after agenix has decrypted the secret.
 
 ## Storage
 
@@ -140,7 +140,9 @@ programs."prompt-library" = {
 };
 ```
 
-Age. Import the agenix home-manager module in the same configuration. The secret name `prompt-library.json` matches the module's default decrypted path.
+### Age snapshot (default)
+
+Import the agenix Home Manager module in the same configuration. The secret name `prompt-library.json` matches the module's default decrypted path.
 
 ```nix
 age.secrets.prompt-library = {
@@ -165,6 +167,30 @@ programs."prompt-library" = {
 ```
 
 `storage.file` is the store copy agenix decrypts. `storage.directory` is the working copy that contains the ciphertext and `agenix-rules.nix`. After `set`, apply the Home Manager configuration again so the new ciphertext is decrypted and rendered. For a plaintext library, restart the user service after writes: `systemctl --user restart prompt-library`.
+
+### Live age (no rebuild after edits)
+
+Use this when the CLI edits a working ciphertext that the user service can decrypt directly. Point `agenixPackage` at the agenix executable package from your flake inputs. Do not configure `age.secrets.prompt-library`, `storage.file`, or `storage.decryptedPath` for this mode.
+
+```nix
+programs."prompt-library" = {
+  enable = true;
+  userRuntimeDir = "/run/user/1000"; # use the user's runtime directory
+  storage = {
+    type = "age";
+    ageMode = "live";
+    directory = "/home/user/.local/share/prompt-library";
+    identity = "/home/user/.ssh/id_ed25519";
+    agenixPackage = inputs.agenix.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  };
+  adapters.pi.enable = true;
+  adapters.opencode.enable = true;
+};
+```
+
+Apply Home Manager once to install the links and user service. The service renders at startup and checks `prompts.json.age` once a second for creation and changes, including atomic replacements by `edit`, `set`, and `remove`. Changes that arrive during a render queue another render. The ciphertext need not exist at configuration time or be in Git or the Nix store. Keep `agenix-rules.nix` beside it. The configured identity must work unattended in the user service; keep snapshot mode if you rely on a separately provisioned decryption identity.
+
+After a save, reload your harness (in Pi, `/reload`) once the render completes. Check failures with `journalctl --user -u prompt-library.service`. Missing or unreadable ciphertext leaves the last rendered generation in place for the session. To publish no prompts, remove all entries rather than deleting the file. Back up the ciphertext separately if you want to restore it on another machine.
 
 The module does not depend on any personal configuration repository. Adapter targets and the runtime directory are options.
 
