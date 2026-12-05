@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { adapters, selectAdapters } from './adapters/index.mjs';
 import { publicNamesIn } from './core/public-names.mjs';
 import { PromptError } from './errors.mjs';
-import { fileExists } from './storage/files.mjs';
 
 function xdg(env, home, key, parts) {
   return env[key] || join(home, ...parts);
@@ -24,8 +23,21 @@ function only(object, keys, label) {
   }
 }
 
+function configFileExists(path) {
+  try {
+    // Follow symlinks. Home Manager installs this path as a symlink into the Nix store.
+    const stat = statSync(path);
+    if (!stat.isFile()) throw new PromptError('Refusing to use a path that is not a regular file.');
+    return true;
+  } catch (error) {
+    if (error instanceof PromptError) throw error;
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 function readConfig(path, required) {
-  if (!fileExists(path)) {
+  if (!configFileExists(path)) {
     if (required) throw new PromptError('Config file was not found.');
     return {};
   }
